@@ -1,196 +1,275 @@
 # Smart Git — 你的 AI 智能提交助手
 
-> 告别 "git add ." 和绞尽脑汁写 commit message 的日子。选择性暂存、AI 自动生成规范提交信息，让每一次提交都干净利落。
+> 告别随手 `git add .` 和绞尽脑汁写 commit message 的日子。选择性暂存、AI 自动生成规范提交信息、多平台并发竞速与实时预览，让每一次提交都干净清楚。
 
----
-
-## 它是谁
-
-Smart Git 是一套 Git 命令行增强工具，专为追求效率的开发者设计。它不会替代 Git，而是让最常用的 "暂存 → 提交" 流程变得丝般顺滑：
+Smart Git 是一套命令行 Git 增强工具，安装在 GitHub Packages（包名 `@wxyy-org/smart-git`），安装后通过 `git lna`、`git agm`（别名 `git aigcm`）、`git agm-init` 这些标准 Git 子命令使用。它不会替代 Git，而是把最常用的「暂存 → 生成 → 确认 → 提交」串成顺手的流程：
 
 - 不想全部提交？用 `git lna` 交互式勾选要暂存的文件
-- 写不出 commit message？用 `git agm` 让 AI 根据你的代码变更自动生成
-- 一次改了很多文件？用 `git agm -g` 让 AI 帮你按功能拆分成多个提交
-- 改动太大超出 AI 上下文限制？自动分批摘要，逐块压缩后再生成提交信息
+- 写不出 commit message？用 `git agm` 让 AI 根据暂存区 diff 生成规范提交信息
+- 一次改了很多不相关文件？用 `git agm -g` 让 AI 按功能拆成多个提交组
+- 改动太大超出 AI 上下文？自动分批摘要，逐块压缩后再生成提交信息
 
-所有操作都走标准的 `git add` 和 `git commit`，完整兼容你的 Git Hooks（husky、lint-staged 等），绝不绕过校验。
+所有提交最终都执行标准的 `git commit -F -`，完整触发你已有的 Git Hooks（husky、lint-staged、commitlint 等），默认绝不使用 `--no-verify`。
 
 ---
 
 ## 核心功能
 
-### 1. 选择性暂存 — "只提交我想提交的"
+### 1. 选择性暂存 — `git lna`
 
-`git lna`（list not added）会列出工作区中所有未暂存的变更：
+`git lna`（list not added）列出工作区相对索引的未暂存文件（含未跟踪但未被 `.gitignore` 忽略的文件），每行标注中文状态（`修改`/`新增`/`删除`/`重命名`/`未跟踪` 等）：
 
-- 修改、新增、删除、重命名... 每种状态一目了然
-- 空格键勾选/取消，方向键移动，Enter 确认
-- 支持未跟踪文件（自动排除 .gitignore 的内容）
-- Ctrl+C 随时退出，已选中的不会乱动
+- 空格键勾选/取消，`Enter` 确认暂存
+- 光标到列表底部不循环回顶部（`loop: false`），超过一页按页滚动显示
+- `Ctrl+C` 取消并退出（退出码 `130`），已暂存的内容完全不变
 
-```
-? 未暂存的文件（空格选中/取消，Enter 确认暂存；Ctrl+C 退出）
- ❯◯ [修改] src/ai/orchestration/race.ts
-  ◯ [修改] src/cli/interactive/aigcm.ts
-  ◉ [新增] src/ai/system-prompt-group.ts
-  ◯ [修改] package.json
-```
+### 2. AI 生成提交信息 — `git agm` / `git aigcm`
 
-### 2. AI 生成提交信息 — "让 AI 读代码，你来拍板"
+`git agm`（`git aigcm` 与 `git agm` 指向同一个入口，用法完全一样）读取暂存区文件与 diff，生成符合 Conventional Commits 的中文提交信息：
 
-`git agm`（或 `git aigcm`）会读取暂存区的代码变更，调用 AI 生成规范的 Conventional Commits 格式提交信息：
+- **内置默认类型与 emoji**：`feat` ✨、`fix` 🐛、`docs` 📝、`refactor` ♻️、`test` ✅、`style` 💄、`chore` 🔧、`perf` ⚡、`ci` 👷、`build` 🏗️（可在 `commitlint.types` 与 `ruleEngine` 中调整）。
+- **支持多种 AI 后端（可同时配置多个并发竞速）**：
+  - OpenAI 兼容接口（`type: openaiCompat` 或 `openai`）：阿里云百炼、公司私有网关、vLLM、OMLX、LiteLLM 等
+  - Ollama 本地服务（`type: ollama`）
+  - Anthropic 原生或兼容网关（`type: anthropicCompat` 或 `anthropic`）
+  - 本机 Claude Code CLI（`type: claudeCli`，需已安装 `claude` 命令）
+- **并发竞速、快者优先**：多个 provider 同时发起请求，第一家成功立即进入确认页，慢的平台继续后台跑；慢平台后来成功了会自动补进候选列表，你可以按 `↑`/`↓` 切换对比，选择喜欢的版本再提交。若把 `ai.race.enabled` 设为 `false`（或只有 1 个 provider），则按列表顺序串行调用，首个成功即返回。
 
-**生成的格式示例：**
-```
-✨ feat: 新增分组提交模式
+### 3. 新版「链路状态 + 候选」确认界面与只读查看器
 
-- AI 自动分析 diff 并按功能拆分多个提交组
-- 每组独立生成 commit message 并逐组确认
-- 支持编辑、重试、跳过等灵活操作
-```
+确认页不再是一张老式表格加底部问答，而是合并的链路状态列表 + 实时预览 + 底部按钮栏：
 
-**支持的 AI 后端（可同时配置多个）：**
-- OpenAI 兼容接口（阿里云百炼、公司私有网关、vLLM 等）
-- Anthropic Claude API
-- 本地 Ollama
-- Claude Code CLI（已安装 claude 命令时）
+- **合并列表块**：1 行 `链路状态  X/Y 完成 · 最快 <平台> <耗时>` 标题 + 每个平台一行固定列排版（指针 `❯`、名次徽标 `🥇`/`🥈`/`🥉` 或 `4.`、`◌` pending、`✗` 失败、平台名、模型（宽屏显示）、HTTP 状态码或 `…`/`ERR`、耗时或 `检测中`）。列表顺序为已完成候选（按返回先后）在前、pending 居中、失败行在最后。
+- **按行切换平台**：`↑`/`↓`（或 `←`/`→`）循环切换，数字键 `1`–`9` 直达第 N 行；选中按平台 id 锁定，后续慢平台返回**不会抢焦点、不会跳台**。
+- **底部按钮栏**：`Tab` / `Shift+Tab` 切换高亮按钮，`Enter` 执行当前高亮按钮；激活按钮为青色加粗（无 `❯` 指针）。也可以直接按单键快捷键操作。
+- **只看当前平台的确认结果**：按 `y` 确认当前已完成的候选并提交；选到生成中或失败的平台时按 `y` 不会误提交。
+- **`v` 内置只读查看器**：查看完整提交原文（生成中看实时快照、失败看完整错误原文），支持 `↑`/`↓`（或 `j`/`k`）、`Space`/`PageDown`、`PageUp` 翻页滚动，`Esc` 或 `q` 直接返回确认页（不需要 `:q`）。查看器内按 `y` 或 `Enter` 不会误提交；查看期间其它平台照常后台更新，不会切走你正在看的内容或重置滚动位置。
+- **折叠不丢内容**：终端窗口太矮时预览区自动折叠并显示 `… 还有 N 行未显示（按 V 查看全文）`——按 `V`（`v`）看全文，或按 `e` 进编辑器编辑完整原文。
+- **安全退出**：`n` 和 `q` 都是取消本次提交（打印 `操作已取消`、退出码 `0`）；`Ctrl+C` 中断退出（退出码 `130`）。两种都不会回滚你已暂存的文件。
 
-**多 Provider 竞速：** 配置多个 AI 后端时，它们会同时发起请求，哪个先返回就用哪个结果——不用干等某一家超时。
+按键速查（多平台确认页）：
 
-### 3. 分组提交 — "大改动也能拆得明明白白"
+| 按键 | 作用 |
+| --- | --- |
+| `↑`/`↓`、`←`/`→` 或数字 `1`–`9` | 切换选中平台 |
+| `Tab` / `Shift+Tab`，`Enter` | 切换底部按钮高亮并执行高亮按钮 |
+| `y` | 提交当前已完成的平台候选（生成中/失败行无效） |
+| `r` | 重新生成 |
+| `e` | 用外部编辑器编辑完整提交信息（`$EDITOR` > `$VISUAL` > `vim`，支持 `code --wait`） |
+| `v` | 打开只读查看器看完整原文（查看器内 `Esc` 或 `q` 返回） |
+| `n` / `q` | 取消本次提交（exit 0） |
+| `Ctrl+C` | 中断退出（exit 130，暂存区不变） |
 
-`git agm -g` 启用分组模式，AI 会分析你的暂存区变更，按功能逻辑拆分成多个提交组：
+> 小提示：界面里虽然显示 `Q 退出` 按钮，但代码里 `q` 与 `n` 行为一致，都只是取消本次提交，不会执行提交。
 
-```
-📋 AI 建议的提交分组方案：
+### 4. 流式预览（`ai.streamPreview`，默认开启）
 
-  [组 1] ✨ feat: 新增用户登录功能
-    src/auth/login.js
-    src/auth/login.test.js
+- 当你配置了多个 `openaiCompat`/`openai` 平台并发竞速时，如果选中的平台还没跑完但正在通过 HTTP SSE 输出内容，预览区会**实时显示它正在生成的标题与要点**（从增量 JSON 中提取，过滤 `<think>` 思考过程与代码围栏）。
+- 该平台完成后自动把预览替换成正式格式化好的提交信息，并解除「生成中不可提交」状态，此时按 `y` 即可提交。
+- 只在**直接生成提交信息主路径**的 `openaiCompat`/`openai` 类型生效；分组模式与分批摘要路径不开启流式预览，`ollama`/`anthropic`/`claudeCli` 暂不支持 HTTP 流式（生成期间显示提示，完成后正常给候选）。
+- 网关不支持流式（HTTP 400）、返回完整 JSON 或中途断流时会自动回退非流式请求；但 401/403 鉴权与额度错误不会盲目重试，会直接标失败并展示原始错误。设 `ai.streamPreview: false` 可彻底关闭 HTTP 流式。
 
-  [组 2] 🐛 fix: 修复分页查询返回空数组的问题
-    src/api/pagination.js
+### 5. 分组提交 — `git agm -g`
 
-共 2 组
-```
+大改动不想揉成一个 commit？用 `git agm -g`（或 `--group`）：
 
-确认后，工具会逐组：取消暂存 → 只 add 该组文件 → AI 生成 message → 提交。每组都是独立的 commit，历史清晰可追溯。
+1. **AI 先给整体分组方案**：按功能语义拆分，每组给出 `type`、中文描述与文件清单（预览中每组最多展示 8 个文件，超出显示 `… 其余 N 个文件`；若 AI 漏分了某个暂存文件会自动归入「其他未分类变更」组）。
+2. **你决定分组是否靠谱**：询问 `是否按此分组方案执行？`——TTY 单键 `y`/`r`/`n`（非 TTY 输入后回车）：`y` 接受、`r` 让 AI 重新分组、`n` 取消（取消不改动暂存区）。
+3. **逐组确认并提交**：确认方案后，程序逐组执行「重置暂存索引 → 只 `git add` 这一组文件 → AI 为该组生成提交信息 → **再弹一次确认/编辑界面**」。每组你都可以按 `y` 提交、`n` 跳过本组、`q` **跳过剩余所有组**、`r` 重新生成、`e` 编辑后再确认（注意：这里的 `q` 是跳过剩余组，与普通模式 `q` 取消本次不同）。
+4. **取消/跳组也不丢文件**：无论中途跳过、按 `q` 提前结束还是出现异常，程序收尾都会把**尚未提交的剩余原暂存文件重新恢复回暂存区**（`git reset HEAD` 只重置索引，不丢工作区内容，随后重新 `git add` 剩余文件）。
 
-### 4. 超大 diff 自动分批处理 — "再多改动也不怕"
+分组方案预览的真实样式（`renderGroupPlan` 真实函数渲染，示例数据）：
 
-当暂存区的 diff 超过 AI 上下文限制时，工具会自动将变更拆分成多个 chunk，逐块调用 AI 生成摘要，最后汇总生成提交信息或分组方案。整个过程自动进行，无需人工干预。
+```text
+  📋 AI 建议的提交分组方案
 
-### 5. 快捷语法 — "一行字搞定提交"
+  │  1/2   ✨ feat: 新增用户登录功能
+  │   ├─ src/auth/login.tsx
+  │   └─ src/auth/form.ts
 
-如果你只想快速提交，不用 AI，可以用 `@` 规则手写：
+  │  2/2   🐛 fix: 修复分页查询返回空数组的问题
+  │   └─ src/api/page.ts
 
-| 标记 | 作用 | 示例 |
-|------|------|------|
-| `@d` | 描述（必填） | `@d 修复登录失败` |
-| `@t` | 类型简写 | `@t bug` → 自动映射为 `fix` |
-| `@z` | 禅道 ID | `@z 1234` → 展开为 `Ref: ZENTAO-1234` |
-| `@r` | 备注 | `@r 产品需求` → 展开为 `备注: 产品需求` |
-
-示例：`@d 修复登录 @t bug @z 1234` → `🐛 fix: 修复登录` + 正文 `Ref: ZENTAO-1234`
-
-### 6. 实时链路状态 — "看清每一次 AI 调用"
-
-确认提交信息前，终端会展示一张实时刷新的链路状态表：
-
-```
-📡 所有链路请求状态：
-─────────────────────────────────────────────────────────
-▏ 描述          ▏ 类型        ▏ 模型                ▏ 请求状态 ▏ 耗时   ▕
-─────────────────────────────────────────────────────────
-▏ 阿里云百炼    ▏ openaiCompat ▏ qwen3-coder-flash  ▏ 200    ▏ 2.35s ▕
-▏ 公司平台      ▏ openaiCompat ▏ qwen3.5-397b       ▏ 检测中  ▏ 检测中 ▕
-▏ 本地 Ollama   ▏ ollama      ▏ gemma-4-26B-GGUF   ▏ 502    ▏ 1.02s ▕
-─────────────────────────────────────────────────────────
-
-⚡️ 当前最快链路：阿里云百炼｜耗时：2.35s
-🗂️ 当前配置文件：[Project 项目级] 文件地址：/Users/you/project/.smart-commit.jsonc
+  共 2 组
 ```
 
-每条链路的 HTTP 状态、耗时、错误信息一目了然。绿色 = 成功，黄色 = 客户端错误，红色 = 服务端错误，灰色 = 还在跑。
+### 6. 超大 diff 自动分批处理
+
+当暂存区 diff 估算 token 数超过 `ai.batching.thresholdTokens`（默认 `24000`）时自动进入分批模式：
+
+1. 先省略压缩文件、锁文件（如 `*.min.js`、`pnpm-lock.yaml` 等）的 diff 正文，避免无效内容撑大上下文；
+2. 按文件 / hunk 安全拆成多个 chunk（单块上限 `maxChunkTokens`，默认 `8000`），以 `chunkConcurrency`（默认 `2`）并发为每个 chunk 生成结构化摘要；
+3. 普通模式把 chunk 摘要汇总成一条提交信息；分组模式让 AI 按 chunk 归纳分组再映射回具体文件清单。
+
+整个过程自动进行。分组预览每组最多展示 8 个文件，其余以数量提示。
+
+### 7. 快捷语法 — `@` 规则（作用于提交信息文本）
+
+`@` 规则用来把一段紧凑文本自动展开成标准 `emoji type: 描述` 加正文。**它不通过命令行位置参数传入**——`git agm` 只识别 `-g`/`--group` 和 `-r`/`--raw` 两个 flag，像 `git agm @d ...` 这样写在命令行后面的文字不会被当作提交内容。
+
+正确的使用方式有两种：
+- 在 `git agm` 确认页按 **`e`** 打开编辑器，输入 `@d 修复登录超时 @t bug @z 1234` 后保存退出，回到确认页按 `y` 提交时会自动展开；
+- 自定义 AI 解析器或 AI 输出文本里直接带有 `@d ...`，最终提交前也会自动展开（`--raw` 模式同样会展开后校验）。
+
+| 标记 | 作用 | 默认值/展开结果 |
+| --- | --- | --- |
+| `@d` | 描述（**必填**，且必须带 `@d` 后空白内容才会被识别） | `emoji type: <描述>` |
+| `@t` | type 简写（如 `@t bug` → `fix`） | 省略时按 `inferRules` 关键词推断，再回落 `defaultType`（默认 `chore`） |
+| `@z` | 编号引用标记 | 默认前缀 `Ref: ZENTAO-`，如 `@z 1234` → 正文行 `Ref: ZENTAO-1234`（可用 `ruleEngine.i18n` 改前缀） |
+| `@r` | **备注**（不是 issue 号） | 中文环境 `备注: <内容>`，英文环境 `Note: <内容>`（由 `LC_ALL`/`LC_MESSAGES`/`LANG` 是否 `zh` 开头决定） |
+
+例如编辑器里输入（中文环境）：
+
+```text
+@d 修复登录超时状态未清理 @t bug @z 1234 @r 需要回归登录页
+```
+
+确认后实际提交的信息：
+
+```text
+🐛 fix: 修复登录超时状态未清理
+
+Ref: ZENTAO-1234
+备注: 需要回归登录页
+```
 
 ---
 
-## 界面一览
+## 界面一览（真实渲染示意）
 
+以下文本块由临时脚本调用真实的 `AiCandidatePickerApp`（Ink 组件）在 100 列终端宽度下渲染后去掉颜色码得到，展示**界面排版结构**（标注“示意输出（示例数据）”；原界面中选中行整行是蓝底白字高亮，动作按钮高亮项是青色加粗）。
+
+选中第一个已完成平台（`🥇`）时（示意输出（示例数据））：
+
+```text
+  smart-commit  v<version>
+  5 files changed, 180 insertions(+), 24 deletions(-)
+
+  链路状态  3/4 完成 · 最快 百炼平台 4.82s
+❯  🥇  百炼平台     qwen3-coder-flash         200   4.82s
+   🥈  本地 OMLX    Qwen3-30B-A3B             200   6.35s
+   ◌   本地 Ollama  qwen2.5-coder:14b         …     检测中
+   ✗   公司网关     gpt-4o                    403   0.81s
+
+  AI 生成提交信息（百炼平台）
+  ✨ feat: 新增提交信息流式预览
+
+  - 确认页支持按平台实时展示生成进度
+  - 慢平台返回后不抢占当前选中焦点
+
+  确认提交？
+Y 确认(当前平台) · N 取消 · Q 退出 · R 重新生成 · E 编辑 · V 查看        ↑/↓ 切换平台 · Tab 切按钮
 ```
-# git lna — 选择性暂存
 
-? 未暂存的文件（空格选中/取消，Enter 确认暂存）
- ❯◉ [修改] src/ai/orchestration/race.ts
-  ◯ [新增] src/ai/system-prompt-group.ts
-  ◉ [修改] src/cli/interactive/aigcm.ts
-(Move up and down to reveal more choices)
+选中正在流式生成的平台（`◌`，此处 `2/3 完成` 里的 `2` 是已结束非 pending 的平台数，含已失败的 403 行）时（示意输出（示例数据））：
 
-✅ 已暂存 2 个文件
+```text
+  smart-commit  v<version>
+  5 files changed, 180 insertions(+), 24 deletions(-)
+
+  链路状态  2/3 完成 · 最快 百炼平台 4.82s
+   🥇  百炼平台   qwen3-coder-flash         200   4.82s
+❯  ◌   本地 vLLM  Qwen2.5-Coder-32B         …     检测中
+   ✗   公司网关   gpt-4o                    403   0.81s
+
+  AI 生成提交信息
+  fix: 修复登录超时后 loading 状态未重置
+
+  - 统一在请求结束清理标记
+  - 补充超时重试入口
+  实时生成中 · 完成后自动替换为正式提交信息（生成期间不可按 Y 提交）
+
+  确认提交？
+Y 确认(当前平台) · N 取消 · Q 退出 · R 重新生成 · E 编辑 · V 查看        ↑/↓ 切换平台 · Tab 切按钮
+```
+
+`git lna` 多选界面（真实 inquirer checkbox，宽终端下英文提示在同一行）：
+
+```text
+? 未暂存的文件（空格选中/取消，Enter 确认暂存；Ctrl+C 退出） (Press <space> to select, <a> to toggle all, <i> to invert selection, and <enter> to proceed)
+❯◯ [修改] src/ai/orchestration/race.ts
+ ◯ [新增] src/cli/stream-preview.ts
+ ◯ [未跟踪] README.release.md
+```
+
+在非 TTY 环境（stdout 不是交互终端）下，`git agm` 会退化为顺序打印无框链路状态报告 + 打字机预览 + `? 确认提交？` 单键输入（支持 `y`/`n`/`q`/`r`/`e`，没有 `v` 查看器）。
 
 ---
 
-# git agm — AI 生成提交
+## 非交互 `--raw` 模式（供脚本 / AI 调用）
 
- src/ai/orchestration/race.ts      |  126 ++++++++
- src/cli/interactive/aigcm.ts      |  274 ++++++++++++
- 2 files changed, 400 insertions(+)
+想让其它程序或 Agent 直接拿到 commit message，而不让它弹确认页、也不让它自动 `git commit`：
 
-⏳ AI 正在生成提交信息… 已用时 3s
-
-🤖 AI 生成提交信息：
-
-✨ feat: 新增多 Provider 竞速与实时链路追踪
-
-- 并发调用所有启用的 AI provider，首个成功即返回
-- 支持两阶段 trace 协议，实时推送链路状态到确认弹窗
-- 失败链路展示 HTTP 状态与错误摘要
-
-📡 所有链路请求状态：
-...（实时刷新的链路表格）...
-
-? 是否使用此信息提交？(y/n/q/r/e)
+```bash
+message=$(git agm --raw)
+# 或 git agm -r
 ```
+
+- stdout 只输出最终校验通过的 commit message（末尾一个换行），不含交互提示、边框或 ANSI 颜色码；
+- 变更统计摘要 `📊 本次待提交：...` 写到 **stderr**（所以不要加 `2>&1`，否则会把摘要混进 stdout）；
+- 内部会做 `@` 规则展开和首行格式校验，但**不执行 `git commit`**（因此不触发 commit hooks，是否提交由你的脚本决定）；
+- 同时传 `-r -g` 时 `--raw` 优先，按非交互 raw 模式执行；未知 `--flag` 只在 stderr 打警告，不中断执行。
 
 ---
 
 ## 典型使用场景
 
-**场景一：日常开发小改动**
-> 改了两个文件，用 `git lna` 勾选一个暂存，然后 `git agm` 让 AI 生成提交信息，3 秒搞定。
+**场景一：日常小改动，精挑细选再提交**
+> 改了十几个文件，只想提交其中一部分。`git lna` 空格勾出目标文件回车暂存，再 `git agm` 生成信息、`y` 提交，全程不碰 `git add .`。
 
-**场景二：大功能拆提交**
-> 一次改了 15 个文件，涉及登录、分页、文档。`git agm -g` 让 AI 拆成 3 个提交组，每组一个清晰的 commit，历史干净得像艺术品。
+**场景二：一家 AI 快但不稳，多家一起竞速**
+> 配置云端平台 + 本地 vLLM/Ollama 多个 provider，谁先出好结果先用谁。本地模型慢也没关系：你可以先审云端候选，等本地结果出来后在列表里按 `↑`/`↓` 切换对比。
 
-**场景三：超大改动自动分批**
-> 一次重构涉及 50+ 文件，diff 超出 AI 上下文限制。工具自动分批摘要、汇总生成，全程无需手动拆分。
+**场景三：大功能一次改了 15 个文件，拆成 3 个干净提交**
+> `git agm -g` 让 AI 按登录、分页、测试拆成 3 组。先看分组方案，`y` 接受后逐组审核 message，不合适就 `e` 改完再提交；中途按 `q` 结束，没提交完的文件也会自动回到暂存区。
 
-**场景四：快速修复线上问题**
-> 紧急修 bug，没空想文案。`git add` 后直接 `git agm`，AI 自动识别是修复类改动，生成 `🐛 fix: ...`，你按个 y 就提交了。
+**场景四：紧急 hotfix，没时间想文案**
+> 先 `git add` 相关文件，跑 `git agm` 按 `y` 确认；也可以先 `git agm --raw` 拿到纯净 message 预览给你自己的脚本使用（raw 模式本身不提交）。
 
-**场景五：手写快速提交**
-> 不想等 AI？`git agm` 确认时按 e 打开编辑器，或者直接用 `@d 修复登录 @t bug` 一行搞定。
+**场景五：手写规则标记快速格式化**
+> 在确认页按 `e` 进编辑器，把首行替换成 `@d 修复登录失败 @t bug`，保存回到确认页按 `y`，自动展开成 `🐛 fix: 修复登录失败`。
 
 ---
 
-## 配置简单
+## 配置简单（JSONC）
 
-一个 `.smart-commit.jsonc` 文件搞定所有配置（支持注释和尾逗号）：
+配置采用 **JSONC**（支持 `//` 注释与尾逗号），按以下顺序找到第一个可读且解析成功的文件后生效（不会在多个文件之间叠加）：
+
+1. **项目级**：Git 仓库根目录的 `.smart-commit.jsonc`（在子目录里执行命令也会找到仓库根）
+2. **用户级**：`~/.smart-git/.smart-commit.jsonc`
+3. **内置默认**：都没有时使用内置默认配置
+
+最快的起步方式是在仓库里执行一次 `git agm-init` 生成带注释的模板。
+
+一个常用的多 provider 配置示例：
 
 ```jsonc
 {
   "commitlint": {
-    "types": ["feat", "fix", "docs", "chore"]
+    "types": ["feat", "fix", "docs", "refactor", "test", "chore"]
   },
   "ai": {
+    // 风格层提示词：调整语言/口吻/详略；JSON 输出格式契约由内置解析器自动追加
+    "systemPrompt": "You write Git commit messages. Subject 和 body 使用简洁简体中文，body 最多 3 条要点。",
+    "streamPreview": true,
+    "race": { "enabled": true, "timeoutMs": 120000 },
     "providers": [
       {
         "id": "bailian",
-        "desc": "阿里云百炼平台",
+        "desc": "阿里云百炼",
         "type": "openaiCompat",
         "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode",
         "apiKeyEnv": "DASHSCOPE_API_KEY",
         "model": "qwen3-coder-flash",
+        "enabled": true
+      },
+      {
+        "id": "local-vllm",
+        "desc": "本地 vLLM",
+        "type": "openaiCompat",
+        "baseUrl": "http://127.0.0.1:8000",
+        "apiKeyEnv": "SMART_GIT_LOCAL_AI_KEY",
+        "model": "Qwen2.5-Coder-32B",
         "enabled": true
       }
     ]
@@ -198,60 +277,123 @@ Smart Git 是一套 Git 命令行增强工具，专为追求效率的开发者�
 }
 ```
 
-API Key 始终通过环境变量传入，不会写在配置文件里。项目级配置放在仓库根目录，用户级配置放在 `~/.smart-git/.smart-commit.jsonc`，团队和个人各管各的。
+**provider 常用字段与注意事项**：
+- `type` 支持：`openaiCompat`（或 `openai`）、`ollama`、`anthropicCompat`（或 `anthropic`）、`claudeCli`。
+- 配置里被保留的字段是 `id`、`desc`、`type`、`baseUrl`、`apiKeyEnv`、`model`、`authMode`、`enabled`、`jsonMode`（`jsonMode` 默认 `false`，开启后给请求附加 JSON 格式参数，网关不支持返回 HTTP 400 会自动去参数重试一次，分组模式自动跳过）。
+- `enabled: false` 的项会被过滤掉不调用；`ai.race.timeoutMs` 默认 `120000` ms。
+- **API Key 通过环境变量传**：配置里写 `apiKeyEnv: "环境变量名"`（如 `DASHSCOPE_API_KEY`），运行时从该环境变量读值。**注意**：虽然底层读取函数兼容 `apiKey` 字段，但从 `.smart-commit.jsonc` 加载时配置归一化只透传上表字段、`apiKey` 不会传入，因此请在配置文件里用 `apiKeyEnv`（安全且确实生效），在 shell 里 `export DASHSCOPE_API_KEY=...`。
+- **`ai.systemPrompt` 是风格层**：它调整语言与详略；内置 Node 解析器会自动在末尾追加固定的 JSON 输出契约（`{ type, subject, body }`），所以自定义 `systemPrompt` 时不用自己写 JSON 格式要求，也不怕破坏解析。若使用自定义 `ai.command` 外部解析器，传给它的就是风格层原文，输出格式由你自己的脚本保证。
+- **`ai.systemPrompt` 提示**：内置提示词默认要求简体中文 `subject` 与 `body`；想英文提交或团队特定风格，改写 `ai.systemPrompt` 即可。
+
+常用配置默认值速览：
+
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `ai.race.enabled` | `true` | 多 provider 并发竞速；设 `false` 按顺序串行尝试 |
+| `ai.race.timeoutMs` | `120000` | 单次 AI 请求超时（毫秒） |
+| `ai.streamPreview` | `true` | `openaiCompat`/`openai` 主路径确认页流式预览 |
+| `ai.batching.thresholdTokens` | `24000` | 超过该估算 token 数进入分批摘要 |
+| `ai.batching.maxChunkTokens` | `8000` | 分批单块 token 上限 |
+| `ai.batching.chunkConcurrency` | `2` | 分块摘要并发数 |
+| `ai.batching.requestTimeoutMs` | `600000` | 分批摘要/汇总请求超时（毫秒） |
+
+> 小提示：如果你的配置文件里完全不写 `ai.providers`（或写空数组），会默认带上内置的百炼 provider（读 `DASHSCOPE_API_KEY`）；想完全只靠 `ANTHROPIC_API_KEY` 或 `SMART_GIT_USE_CLAUDE_CLI=1` 环境兜底，需要让最终 `ai.providers` 列表为空（例如把列表项全部设为 `enabled: false`）或显式写你自己的 `ai.providers` 列表。
 
 ---
 
 ## 系统要求
 
-- Node.js >= 24
-- Git（任何近期版本）
-- macOS / Linux / Windows WSL
+- **Node.js `>= 24`**（运行全局包或源码脚本都需要；构建 target 同为 `node24`）
+- **Git**（任何近期版本）
+- **pnpm**（安装与升级推荐；包管理统一使用 pnpm）
+- **macOS / Linux / Windows WSL**
 
 ---
 
-## 快速开始
+## 快速开始（安装与使用）
+
+包发布在 GitHub Packages（`@wxyy-org/smart-git`），推荐**显式指定版本号**安装，避免 `@latest` 索引延迟（刚发布后 `@latest` 可能要几分钟才更新到最新版本）：
 
 ```bash
-# 全局安装（推荐显式指定版本号，避免 GPR @latest 索引几分钟延迟）
+# 1. 全局安装（把 <version> 换成目标版本号，例如 2026.7.6-1 仅为格式示例）
 pnpm add -g @wxyy-org/smart-git@<version> --config.@wxyy-org:registry=https://npm.pkg.github.com
 
-# 或使用 @latest（发布后索引同步可能有约几分钟延迟）
+# 或者不介意索引延迟时直接装 @latest：
 pnpm add -g @wxyy-org/smart-git@latest --config.@wxyy-org:registry=https://npm.pkg.github.com
 
-# 在仓库里初始化配置（可选，会生成 .smart-commit.jsonc 模板）
+# 2.（可选）在目标 Git 仓库初始化配置文件（已有配置不会覆盖，会自动把配置加入 .gitignore）
+cd /path/to/your-git-repo
 git agm-init
 
-# 日常用法
+# 3. 在仓库里日常使用
 git lna          # 交互式选择要暂存的文件
-git agm          # AI 生成提交信息并提交
+git agm          # AI 生成提交信息，确认后提交（git aigcm 同效）
 git agm -g       # 分组模式：AI 拆分多个提交
 ```
 
-**升级 / 卸载：**
+**遇到 GPR 401 / 403？**
+
+GitHub Packages 对未认证请求或受限包拉取较严格。请到 [GitHub Settings → Tokens](https://github.com/settings/tokens) 生成 **Classic PAT 并勾选 `read:packages`**（若组织开启 SSO，记得在 token 页面点击 **Configure SSO** 授权组织；安装只需要 `read:packages`）。然后任选一种方式：
+
+```bash
+# 方式 1：安装命令临时带 token（不写入 ~/.npmrc）
+pnpm add -g @wxyy-org/smart-git@<version> \
+  --config.@wxyy-org:registry=https://npm.pkg.github.com \
+  --config.//npm.pkg.github.com/:_authToken=<你的read:packages-token>
+
+# 方式 2：在 ~/.npmrc 配置一次后，之后直接用普通 pnpm add/update：
+# @wxyy-org:registry=https://npm.pkg.github.com
+# //npm.pkg.github.com/:_authToken=<你的read:packages-token>
+```
+
+**升级与卸载**：
 
 ```bash
 pnpm update -g @wxyy-org/smart-git
 pnpm remove -g @wxyy-org/smart-git
 ```
 
-**遇到 GPR 401/403？** GitHub Packages 对未认证请求限制较严。在 [GitHub Settings → Tokens](https://github.com/settings/tokens) 生成一个只读 PAT（或配置 `~/.npmrc` 的 `//npm.pkg.github.com/:_authToken`），安装时附加 `--config.//npm.pkg.github.com/:_authToken=<你的只读token>` 即可。
+> 如果你安装时用的是临时 `--config.@wxyy-org:registry=...` 而没有写 `~/.npmrc`，`pnpm update -g` 可能找不到私有 registry；升级时直接拿新版本号重跑上面的 `pnpm add -g` 命令即可。
+
+**从源码使用（有源码仓库访问权限时）**：
+
+包构建后的 bin 在 `dist/*.mjs`，源码 `bin/` 下的 `.ts` 文件不能直接加进 PATH 当 `git-lna` 用。在源码仓执行 `pnpm install && pnpm build` 后，可用 `pnpm link --global`（或 `pnpm add -g .`）链接出 `git lna`/`git agm`；也可在目标 Git 仓目录直接运行 `node --experimental-strip-types <源码仓路径>/bin/git-aigcm.ts`。
 
 ---
 
-## 安装包内容说明（维护者发版）
+## 常见问题与故障排查
 
-本仓库为公开说明仓，源码包仅发布到 GitHub Packages（`@wxyy-org/smart-git`）。发版由源码仓本地执行 `just release-github` 完成：无 GitHub Actions、无 GitLab 同步、不创建 GitHub Release、无 version bump commit（staging 注入 `YYYY.M.D-N` 版本），tag 保留最新 5 个并自动把 `README.release.md` 同步为本仓 `README.md`。发版默认使用自定义顺序流渲染（逐行追加开始/结束与行级实时输出，不原地重绘），`just release-github --verbose` 查看全量实时流式日志。
+| 现象 | 怎么解决 |
+| --- | --- |
+| 按了 `y`（或 `Y`）没反应 | 你当前选中的行是 `◌` 生成中或 `✗` 失败平台：按 `↑`/`↓` 切到状态为 `200`、带名次徽标的已完成行再按 `y`。另外 `Enter` 执行的是底部高亮按钮，先看高亮停在哪 |
+| 提交信息在屏幕上没显示全 | 终端高度不够预览被折叠了：按 `V`（`v`）进入只读查看器看全文（`Esc` 返回），或按 `e` 进编辑器看全文 |
+| 某个平台报错（如 `model_not_found`、403、401） | 选中那条 `✗` 行，下方预览区会显示网关返回的**原始报错原文**（按 `V` 可完整翻看）。按原文检查：模型名是否在该网关存在、额度是否用完、token 是否有权限、`baseUrl` 是否正确；原始报错不会被工具翻译改写 |
+| 安装 / 升级时 `401` 或 `403` | 检查 PAT 是否勾了 **`read:packages`**、是否完成 SSO 授权；或改用 `--config.//npm.pkg.github.com/:_authToken=...` 参数安装 |
+| 运行后立刻退出（exit 1）且屏幕没提示 | 当前目录不在 Git 仓库里（非 Git 目录入口直接 exit 1），先 `cd` 进你的仓库 |
+| `⚠️ 暂存区为空，请先执行 git add` | 先 `git add` 文件或用 `git lna` 勾选暂存 |
+| `AI 链路全部失败` / 调用超时 | 检查 `apiKeyEnv` 对应环境变量有没有在当前 shell `export`、模型名是否正确、本地网关（如 Ollama/vLLM）是否在运行；可在列表里看每个平台的 HTTP 状态或 `ERR` 与原始错误 |
+| `git agm --raw` 结果里混了别的文字 | 不要用 `message=$(git agm --raw 2>&1)` 把 stderr 合并进来；只取 stdout，stderr 留给终端看 |
+| `git agm-init` 提示「已存在 .smart-commit.jsonc，跳过生成」 | 这是防覆盖保护，你的配置不会被改掉；想换模板可手动改名备份后重新运行 |
+| 提交被 hooks 拦下 | 工具默认执行正常 `git commit`（不加 `--no-verify`），hooks 报错会直接透出；请按 hook 提示修复后重试 |
 
 ---
 
 ## 安全与隐私
 
-- **API Key 不走文件**：通过环境变量传入，配置文件中只写变量名
-- **操作日志本地存储**：每次调用的完整上下文写入本地日志（`~/.smart-git/logs/`），方便排查问题，不上传任何服务器
-- **权限收紧**：日志文件 0600（仅本人可读），目录 0700
-- **临时关闭日志**：`SMART_GIT_LOG=0 git agm`
+- **API Key 推荐走环境变量**：配置文件里只写 `apiKeyEnv` 变量名（如 `"apiKeyEnv": "DASHSCOPE_API_KEY"`），密钥用 shell `export` 注入；配置加载本身也不透传 `apiKey` 明文字段。发版用 GPR token 则由使用者在 `~/.npmrc` 自行保管。
+- **操作日志只存本地**：每次调用把输入摘要、AI 结果与确认动作写到 `~/.smart-git/logs/` 下的本地日志文件（默认 `~/.smart-git/logs/{{date}}.log`），方便排查和复原，**不上传到任何工具自己的服务器**（AI 请求本身只会发给你配置的 provider 接口）。
+- **权限收紧与容错**：日志目录权限 `0700`、日志文件权限 `0600`（仅本人可读）；日志写入失败会被静默忽略，绝不会因此拖垮或中断提交。
+- **可按需收紧或关闭**：
+  - `logging.includePatch: false`：日志里的 `ai-context` 不再记录 diff patch 正文；
+  - `logging.format: "jsonl"`：改用单行 JSON 格式便于程序解析（默认是 `"text"` 人读格式）；
+  - 临时完全关闭（操作日志与 AI 用量日志一起关闭）：`SMART_GIT_LOG=0 git agm`（或在配置里设 `logging.enabled: false`）。
 
 ---
+
+## 版本分发与包内容说明
+
+- **包与仓库的关系**：npm 包名 `@wxyy-org/smart-git`，只发布在 **GitHub Packages**（`https://npm.pkg.github.com`）。源码维护仓是 `wxyy-org/smart-git`（`package.json` 的 `repository`/`homepage` 指向它），而你现在所在/查看的 `wxyy-org/smart-git-release` 是**公开说明仓**，主要用于展示介绍文档；完整功能包通过上面的 GPR 命令安装即可使用。
+- **版本号规则**：`YYYY.M.D-N`（CalVer 日期 + 当日序号）——按 `Asia/Shanghai` 时区取年月日（月日不补零），当天序号从 `0` 开始递增（如 `2026.7.6-1` 仅作格式示例），对应 git tag 同名、不带 `v` 前缀。
+- **安装包里有什么**：发布 tarball 只含 4 个打包压缩后的可运行产物 `dist/git-lna.mjs`、`dist/git-aigcm.mjs`（同时供 `git agm` / `git aigcm`）、`dist/git-agm-init.mjs`、`dist/ai-runner.mjs`，以及 `package.json`、`README.md`（若仓库有 `LICENSE` 也一并带上）；不含 `src/`、`bin/` 源码与 sourcemap（`.map`）文件，运行时依赖按 `package.json` 的 `dependencies` 由 pnpm 自动安装。
 
 *Smart Git — 让提交像呼吸一样自然。*
