@@ -204,7 +204,7 @@ API Key 始终通过环境变量传入，不会写在配置文件里。项目级
 
 ## 系统要求
 
-- Node.js >= 18
+- Node.js >= 24
 - Git（任何近期版本）
 - macOS / Linux / Windows WSL
 
@@ -213,7 +213,10 @@ API Key 始终通过环境变量传入，不会写在配置文件里。项目级
 ## 快速开始
 
 ```bash
-# 全局安装（指定 GitHub Packages registry）
+# 全局安装（推荐显式指定版本号，避免 GPR @latest 索引几分钟延迟）
+pnpm add -g @wxyy-org/smart-git@<version> --config.@wxyy-org:registry=https://npm.pkg.github.com
+
+# 或使用 @latest（发布后索引同步可能有约几分钟延迟）
 pnpm add -g @wxyy-org/smart-git@latest --config.@wxyy-org:registry=https://npm.pkg.github.com
 
 # 在仓库里初始化配置（可选，会生成 .smart-commit.jsonc 模板）
@@ -224,6 +227,21 @@ git lna          # 交互式选择要暂存的文件
 git agm          # AI 生成提交信息并提交
 git agm -g       # 分组模式：AI 拆分多个提交
 ```
+
+**升级 / 卸载：**
+
+```bash
+pnpm update -g @wxyy-org/smart-git
+pnpm remove -g @wxyy-org/smart-git
+```
+
+**遇到 GPR 401/403？** GitHub Packages 对未认证请求限制较严。在 [GitHub Settings → Tokens](https://github.com/settings/tokens) 生成一个只读 PAT（或配置 `~/.npmrc` 的 `//npm.pkg.github.com/:_authToken`），安装时附加 `--config.//npm.pkg.github.com/:_authToken=<你的只读token>` 即可。
+
+---
+
+## 安装包内容说明（维护者发版）
+
+本仓库为公开说明仓，源码包仅发布到 GitHub Packages（`@wxyy-org/smart-git`）。发版由源码仓本地执行 `just release-github` 完成：无 GitHub Actions、无 GitLab 同步、不创建 GitHub Release、无 version bump commit（staging 注入 `YYYY.M.D-N` 版本），tag 保留最新 5 个并自动把 `README.release.md` 同步为本仓 `README.md`。
 
 ---
 
