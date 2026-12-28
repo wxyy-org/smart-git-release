@@ -241,7 +241,7 @@ pnpm remove -g @wxyy-org/smart-git
 
 ## 安装包内容说明（维护者发版）
 
-本仓库为公开说明仓，源码包仅发布到 GitHub Packages（`@wxyy-org/smart-git`）。发版由源码仓本地执行 `just release-github` 完成：无 GitHub Actions、无 GitLab 同步、不创建 GitHub Release、无 version bump commit（staging 注入 `YYYY.M.D-N` 版本），tag 保留最新 5 个并自动把 `README.release.md` 同步为本仓 `README.md`。发版默认在各步骤下实时显示并保留关键命令输出（每步最多保留最近 30 行），`just release-github --verbose` 查看全量逐行日志。
+本仓库为公开说明仓，源码包仅发布到 GitHub Packages（`@wxyy-org/smart-git`）。发版由源码仓本地执行 `just release-github` 完成：无 GitHub Actions、无 GitLab 同步、不创建 GitHub Release、无 version bump commit（staging 注入 `YYYY.M.D-N` 版本），tag 保留最新 5 个并自动把 `README.release.md` 同步为本仓 `README.md`。发版默认使用自定义顺序流渲染（逐行追加开始/结束与精选摘要，不原地重绘），`just release-github --verbose` 查看全量实时流式日志。
 
 ---
 
