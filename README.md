@@ -321,7 +321,7 @@ message=$(git agm --raw)
 - `type` 支持：`openaiCompat`（或 `openai`）、`ollama`、`anthropicCompat`（或 `anthropic`）、`claudeCli`、`cli`（本地 headless CLI）。
 - 配置里被保留的字段是 `id`、`desc`、`type`、`baseUrl`、`apiKeyEnv`、`model`、`authMode`、`enabled`、`jsonMode`、`adapter`、`cliOptions`（以及顶层 `sandbox`/`maxTurns`/`reasoningEffort`/`maxModelSteps` 兼容项）。`jsonMode` 默认 `false`，只对 HTTP provider 生效，**不适用于 `type: 'cli'`**。
 - `enabled: false` 的项会被过滤掉不调用；`ai.race.timeoutMs` 默认 `120000` ms（对 CLI 同样生效，超时 kill 子进程）。
-- **API Key 通过环境变量传**：HTTP provider 配置里写 `apiKeyEnv: "环境变量名"`（如 `DASHSCOPE_API_KEY`），运行时从该环境变量读值。**注意**：虽然底层读取函数兼容 `apiKey` 字段，但从 `.smart-commit.jsonc` 加载时配置归一化只透传上表字段、`apiKey` 不会传入，因此请在配置文件里用 `apiKeyEnv`（安全且确实生效），在 shell 里 `export DASHSCOPE_API_KEY=...`。**本地 `cli` provider 不需要 `apiKeyEnv`**，直接使用本机 CLI 已登录的账号态。
+- **API Key 取值顺序：Keychain 优先，环境变量兜底**：HTTP provider 配置 `apiKeyEnv: "变量名"`（如 `"AI_KIMI_API_KEY"`、`"DASHSCOPE_API_KEY"`）后，Keychain 查询约定为 `service = "ai-api-key-service"`、`account = apiKeyEnv`（label 若作说明统一写 `ai-api-key-service: <account>`；`src/infra/keychain.ts` 只读 `/usr/bin/security find-generic-password`，无 shell 拼接、3s 超时、非 macOS 直接跳过、miss/取消/异常静默回退、进程内缓存命中与 miss 且绝不把 secret 写进错误/日志）。完整优先级：程序内直传 `provider.apiKey`（配置文件里的 `apiKey` 会被 loader 白名单丢弃，JSONC 请写 `apiKeyEnv`）→ Keychain（account=apiKeyEnv）→ `process.env[apiKeyEnv]` → 空串（无 key 时不发 `Authorization` 头或按原有路径报缺 key 错误，不额外兜底）。Agnes 配 `AI_AGNES_API_KEY` 候选为 `['AI_AGNES_API_KEY', 'AGNES_API_KEY', 'AGENS_API_KEY']`（配 `AGNES_API_KEY` / `AGENS_API_KEY` 也向前兼容归一到该序列）统一「先全部候选 Keychain、再全部候选 env」，避免旧名 Keychain 输给新名 env；`ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` 兜底及空 providers 的 Anthropic 回退判断同样走该顺序。**本地 `cli` provider 默认可不配 `apiKeyEnv`**（用 CLI 自身登录态并继承 `process.env`），需要时用 `apiKeyEnv` 做定向注入（见下）。
 
 ### 本地 headless CLI（`type: 'cli'`）配置示例
 
@@ -382,6 +382,10 @@ message=$(git agm --raw)
 - **`id`、`desc`、`model` 的含义**：`id` 是 provider 标识（可写 `'Codex CLI'`，带空格也原样透传），`desc`（Description）是链路状态与 footer 显示名（如 `Codex CLI`，优先于 `id` 展示，为空才回退 `id`）。`model` 留空 `""`、`"default"` 或 `"auto"`（大小写不敏感）都表示使用 CLI 默认模型——不会给 CLI 传 `--model default`，footer 统一显示 `[由 Codex CLI 生成 · 模型：Default · 耗时：X.XXs]`；填 `"gpt-5-codex"` 等具体模型 id 才传 `--model <model>` 并显示该模型名。
 - **二进制路径覆盖**：`cliOptions.command` 可指定 CLI 可执行文件绝对路径（默认 PATH 里的 `codex`/`grok`/`muse`/`claude`）；`claude` adapter 也兼容 `SMART_GIT_CLAUDE_BIN` 环境变量。`custom` adapter 用 `cliOptions: { "command": "/path/to/bin", "args": ["..."] }` 直接 spawn，prompt 写 stdin（`custom` 也仅在规范化 `model` 非空时追加 `--model`）。
 - **Muse 输出解析与登录前提**：muse 适配器按 MSP JSON-RPC JSONL 结构解析——正文取 `params.text`（`model/completed`）或 `params.item.text`（`item/completed`），排除 user/reasoning/thinking 项，取不到回退原始 stdout；usage 由 `normalizeMuseUsage` 归一 `model/completed` 的 `usage`（`inputTokens`/`outputTokens`）与 `session/tokenUsage` 的 `TokenUsage`（`cachedTokens` 缺省回退 `cacheReadTokens`、`cacheWriteTokens`、`reasoningTokens`）并经 `normalizeOpenAIUsage` 上报一次。`cliOptions.provider`/`cliOptions.baseUrl` 分别透传 `--provider`/`--base-url`（不传则用 CLI 默认 `meta`）。Muse 必须完成 `muse login` 或配置 `META_API_KEY` 才能真用，未登录（报 `missing meta credentials`）时务必设 `enabled: false`；当前 `~/.smart-git/.smart-commit.jsonc` 中 grok 已启用（`id: grok`, `desc: Grok Build`），muse 已预置但默认 `enabled: false`。
+- **CLI 可选 `apiKeyEnv` 定向注入**：给 `cli` provider 配非空 `apiKeyEnv`（顶层或 `cliOptions.apiKeyEnv`）时，它同时作为 Keychain account 和目标子进程 env 名，按「Keychain → process.env」解析，有值则只向该子进程 `extraEnv` 注入 `{ [apiKeyEnv]: value }`（不写回 `process.env`；子进程合并 `{ ...process.env, ...extraEnv, 保护变量 }`，`PAGER=cat`/`GIT_TERMINAL_PROMPT=0` 等保护变量不会被覆盖），不配置则不查 Keychain 注入、保持登录态现状。白名单：`codex` 仅 `CODEX_API_KEY`，`grok` 仅 `XAI_API_KEY`，`muse` 仅 `META_API_KEY`，`claude` 仅 `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN`/`CLAUDE_CODE_OAUTH_TOKEN`，`custom` 允许任意显式 `apiKeyEnv`（其它拼写在启动前报错并列支持项）。示例（纯配置示例，不写 Keychain；`enabled: false` 表示按需启用）：
+  ```jsonc
+  { "id": "grok-apikey", "type": "cli", "adapter": "grok", "model": "", "enabled": false, "apiKeyEnv": "XAI_API_KEY", "cliOptions": {} }
+  ```
 - **安全推荐参数**：codex 保持 `sandbox: "read-only"`；grok `maxTurns` **默认不限制轮次（不传 `--max-turns`），让 CLI 自适应**，如需限制可在 `cliOptions.maxTurns` 显式设置（`maxTurns: 1` 会在生成带 diff 的场景触发 `max turns reached`，不建议用于生成场景）；muse 显式设置 `maxModelSteps` 上限。子进程自动带 `GIT_TERMINAL_PROMPT=0` 与 `PAGER=cat` 等环境变量，避免打开 pager 或卡在交互式凭证输入。
 - **`jsonMode` 不适用 CLI**：输出 JSON 契约由 system prompt 自动附加，CLI 返回文本会统一去代码围栏/思考块并校验非空，再交给现有提交格式解析。
 - **`streamPreview` 支持基础快照**：开启 `ai.streamPreview`（默认 true）时，CLI 会按约 40ms 节流推送累计原始 stdout 快照（grok 此时附加 `--include-partial-messages`），完成后替换为正式提交信息；纯文本 CLI 输出预览更干净，JSON/JSONL 包装的中间态可能显示原始片段。设 `ai.streamPreview: false` 可关闭。
@@ -476,7 +480,7 @@ pnpm remove -g @wxyy-org/smart-git
 | 运行后立刻退出（exit 1）且屏幕没提示 | 当前目录不在 Git 仓库里（非 Git 目录入口直接 exit 1），先 `cd` 进你的仓库 |
 | `⚠️ 暂存区为空，请先执行 git add` | 先 `git add` 文件或用 `git lna` 勾选暂存 |
 | `AI 链路全部失败` / 调用超时 | 检查 `apiKeyEnv` 对应环境变量有没有在当前 shell `export`、模型名是否正确、本地网关（如 Ollama/vLLM）是否在运行；可在列表里看每个平台的 HTTP 状态或 `ERR` 与原始错误 |
-| 本地 `cli` provider 报 `ENOENT`、未登录、超时或退出码非 0 | `ENOENT`：命令不在 PATH，安装对应 CLI 或写 `cliOptions.command` 绝对路径；未登录/配额：先在终端单独登录该 CLI（本地登录态，无需 `apiKeyEnv`）；超时或 `max turns reached`：grok 默认不传 `--max-turns`（CLI 自适应，勿配置 `maxTurns: 1`；若显式设了轮次上限可删掉该项），超时再调大 `ai.race.timeoutMs` 并确认 `sandbox: read-only` 与 `maxModelSteps` 配置合理；参数错误按报错中的 `args`/`stderr` 与 CLI `--help` 核对 |
+| 本地 `cli` provider 报 `ENOENT`、未登录、超时或退出码非 0 | CLI 失败预览下方直接展示从 stderr/stdout 提取的具体错误首行（支持纯文本错误行、JSONL `error`/`turn.failed`、JSON-RPC `error.message`、MSP failed `params.message`，去 ANSI/进度行并脱敏密钥与 `-p` prompt），通用退出码保留为次行次要信息（无有效输出时才回退到退出码首行）；按 `V` 查看完整 `命令`、脱敏 `args` 与输出摘要。`ENOENT`：命令不在 PATH，安装对应 CLI 或写 `cliOptions.command` 绝对路径；未登录/配额：先在终端单独登录该 CLI（或给对应 CLI 配允许的 `apiKeyEnv` 定向注入）；超时或 `max turns reached`：grok 默认不传 `--max-turns`（勿配置 `maxTurns: 1`），超时再调大 `ai.race.timeoutMs` 并核对 `sandbox: read-only` 与 `maxModelSteps`；参数错误用 CLI `--help` 核对当前版本参数 |
 | `git agm --raw` 结果里混了别的文字 | 不要用 `message=$(git agm --raw 2>&1)` 把 stderr 合并进来；只取 stdout，stderr 留给终端看 |
 | `git agm-init` 提示「已存在 .smart-commit.jsonc，跳过生成」 | 这是防覆盖保护，你的配置不会被改掉；想换模板可手动改名备份后重新运行 |
 | 提交被 hooks 拦下 | 工具默认执行正常 `git commit`（不加 `--no-verify`），hooks 报错会直接透出；请按 hook 提示修复后重试 |
@@ -485,7 +489,7 @@ pnpm remove -g @wxyy-org/smart-git
 
 ## 安全与隐私
 
-- **API Key 推荐走环境变量**：配置文件里只写 `apiKeyEnv` 变量名（如 `"apiKeyEnv": "DASHSCOPE_API_KEY"`），密钥用 shell `export` 注入；配置加载本身也不透传 `apiKey` 明文字段。发版用 GPR token 则由使用者在 `~/.npmrc` 自行保管。
+- **API Key 推荐走 Keychain 或环境变量**：配置文件里只写 `apiKeyEnv` 变量名（如 `"apiKeyEnv": "DASHSCOPE_API_KEY"`），运行时按「Keychain（service=`ai-api-key-service`、account=apiKeyEnv）→ 环境变量」顺序读取；配置加载本身不透传 `apiKey` 明文字段。发版用 GPR token 则由使用者在 `~/.npmrc` 自行保管。
 - **操作日志只存本地**：每次调用把输入摘要、AI 结果与确认动作写到 `~/.smart-git/logs/` 下的本地日志文件（默认 `~/.smart-git/logs/{{date}}.log`），方便排查和复原，**不上传到任何工具自己的服务器**（AI 请求本身只会发给你配置的 provider 接口）。
 - **权限收紧与容错**：日志目录权限 `0700`、日志文件权限 `0600`（仅本人可读）；日志写入失败会被静默忽略，绝不会因此拖垮或中断提交。
 - **可按需收紧或关闭**：
