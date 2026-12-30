@@ -33,6 +33,7 @@ Smart Git 是一套命令行 Git 增强工具，安装在 GitHub Packages（包�
   - Ollama 本地服务（`type: ollama`）
   - Anthropic 原生或兼容网关（`type: anthropicCompat` 或 `anthropic`）
   - 本机 Claude Code CLI（`type: claudeCli`，需已安装 `claude` 命令）
+  - 本地 headless CLI（`type: cli` + `adapter: codex | grok | muse | claude | custom`）：直接调用本机已登录的 AI 命令行，无需 API Key 环境变量
 - **并发竞速、快者优先**：多个 provider 同时发起请求，第一家成功立即进入确认页，慢的平台继续后台跑；慢平台后来成功了会自动补进候选列表，你可以按 `↑`/`↓` 切换对比，选择喜欢的版本再提交。若把 `ai.race.enabled` 设为 `false`（或只有 1 个 provider），则按列表顺序串行调用，首个成功即返回。
 
 ### 3. 新版「链路状态 + 候选」确认界面与只读查看器
@@ -66,7 +67,7 @@ Smart Git 是一套命令行 Git 增强工具，安装在 GitHub Packages（包�
 
 - 当你配置了多个 `openaiCompat`/`openai` 平台并发竞速时，如果选中的平台还没跑完但正在通过 HTTP SSE 输出内容，预览区会**实时显示它正在生成的标题与要点**（从增量 JSON 中提取，过滤 `<think>` 思考过程与代码围栏）。
 - 该平台完成后自动把预览替换成正式格式化好的提交信息，并解除「生成中不可提交」状态，此时按 `y` 即可提交。
-- 只在**直接生成提交信息主路径**的 `openaiCompat`/`openai` 类型生效；分组模式与分批摘要路径不开启流式预览，`ollama`/`anthropic`/`claudeCli` 暂不支持 HTTP 流式（生成期间显示提示，完成后正常给候选）。
+- HTTP SSE 流式只在**直接生成提交信息主路径**的 `openaiCompat`/`openai` 类型生效；`type: cli` 支持约 40ms 节流的基础原始输出快照预览（完成后同样替换为正式结果，CLI 的 JSON/JSONL 包装原样预览时中间态可能显示原始片段）；分组模式与分批摘要路径不开启流式预览，`ollama`/`anthropic`/`claudeCli` 暂不支持流式（生成期间显示提示，完成后正常给候选）。
 - 网关不支持流式（HTTP 400）、返回完整 JSON 或中途断流时会自动回退非流式请求；但 401/403 鉴权与额度错误不会盲目重试，会直接标失败并展示原始错误。设 `ai.streamPreview: false` 可彻底关闭 HTTP 流式。
 
 ### 5. 分组提交 — `git agm -g`
@@ -317,10 +318,72 @@ message=$(git agm --raw)
 ```
 
 **provider 常用字段与注意事项**：
-- `type` 支持：`openaiCompat`（或 `openai`）、`ollama`、`anthropicCompat`（或 `anthropic`）、`claudeCli`。
-- 配置里被保留的字段是 `id`、`desc`、`type`、`baseUrl`、`apiKeyEnv`、`model`、`authMode`、`enabled`、`jsonMode`（`jsonMode` 默认 `false`，开启后给请求附加 JSON 格式参数，网关不支持返回 HTTP 400 会自动去参数重试一次，分组模式自动跳过）。
-- `enabled: false` 的项会被过滤掉不调用；`ai.race.timeoutMs` 默认 `120000` ms。
-- **API Key 通过环境变量传**：配置里写 `apiKeyEnv: "环境变量名"`（如 `DASHSCOPE_API_KEY`），运行时从该环境变量读值。**注意**：虽然底层读取函数兼容 `apiKey` 字段，但从 `.smart-commit.jsonc` 加载时配置归一化只透传上表字段、`apiKey` 不会传入，因此请在配置文件里用 `apiKeyEnv`（安全且确实生效），在 shell 里 `export DASHSCOPE_API_KEY=...`。
+- `type` 支持：`openaiCompat`（或 `openai`）、`ollama`、`anthropicCompat`（或 `anthropic`）、`claudeCli`、`cli`（本地 headless CLI）。
+- 配置里被保留的字段是 `id`、`desc`、`type`、`baseUrl`、`apiKeyEnv`、`model`、`authMode`、`enabled`、`jsonMode`、`adapter`、`cliOptions`（以及顶层 `sandbox`/`maxTurns`/`reasoningEffort`/`maxModelSteps` 兼容项）。`jsonMode` 默认 `false`，只对 HTTP provider 生效，**不适用于 `type: 'cli'`**。
+- `enabled: false` 的项会被过滤掉不调用；`ai.race.timeoutMs` 默认 `120000` ms（对 CLI 同样生效，超时 kill 子进程）。
+- **API Key 通过环境变量传**：HTTP provider 配置里写 `apiKeyEnv: "环境变量名"`（如 `DASHSCOPE_API_KEY`），运行时从该环境变量读值。**注意**：虽然底层读取函数兼容 `apiKey` 字段，但从 `.smart-commit.jsonc` 加载时配置归一化只透传上表字段、`apiKey` 不会传入，因此请在配置文件里用 `apiKeyEnv`（安全且确实生效），在 shell 里 `export DASHSCOPE_API_KEY=...`。**本地 `cli` provider 不需要 `apiKeyEnv`**，直接使用本机 CLI 已登录的账号态。
+
+### 本地 headless CLI（`type: 'cli'`）配置示例
+
+把 `type` 设为 `cli`、用 `adapter` 指定 CLI 类型即可像 HTTP provider 一样放进 `ai.providers` 参与多平台竞速。各 `adapter` 一段示例：
+
+```jsonc
+{
+  "ai": {
+    "streamPreview": true,
+    "race": { "enabled": true, "timeoutMs": 120000 },
+    "providers": [
+      {
+        // codex：codex exec --json --output-last-message <tmp> --sandbox read-only（prompt 走 stdin）
+        "id": "Codex CLI",
+        "desc": "Codex CLI",
+        "type": "cli",
+        "adapter": "codex",
+        "model": "",
+        "enabled": true,
+        "cliOptions": { "sandbox": "read-only" }
+      },
+      {
+        // grok：grok -p <prompt> --output-format json --no-alt-screen --no-memory --max-turns 1
+        "id": "grok",
+        "desc": "Grok Build",
+        "type": "cli",
+        "adapter": "grok",
+        "model": "",
+        "enabled": true,
+        "cliOptions": { "maxTurns": 1 }
+      },
+      {
+        // muse：muse exec --json --prompt-file <tmp> [--model ...] [--max-model-steps ...]
+        "id": "muse",
+        "desc": "Muse Code",
+        "type": "cli",
+        "adapter": "muse",
+        "model": "",
+        "enabled": true,
+        "cliOptions": { "maxModelSteps": 6, "reasoningEffort": "medium" }
+      },
+      {
+        // claude：claude -p <prompt> --print（也可用旧 type: 'claudeCli'）
+        "id": "claude",
+        "desc": "Claude Code",
+        "type": "cli",
+        "adapter": "claude",
+        "model": "",
+        "enabled": true,
+        "cliOptions": {}
+      }
+    ]
+  }
+}
+```
+
+- **`id`、`desc`、`model` 的含义**：`id` 是 provider 标识（可写 `'Codex CLI'`，带空格也原样透传），`desc`（Description）是链路状态与 footer 显示名（如 `Codex CLI`，优先于 `id` 展示，为空才回退 `id`）。`model` 留空 `""`、`"default"` 或 `"auto"`（大小写不敏感）都表示使用 CLI 默认模型——不会给 CLI 传 `--model default`，footer 统一显示 `[由 Codex CLI 生成 · 模型：Default · 耗时：X.XXs]`；填 `"gpt-5-codex"` 等具体模型 id 才传 `--model <model>` 并显示该模型名。
+- **二进制路径覆盖**：`cliOptions.command` 可指定 CLI 可执行文件绝对路径（默认 PATH 里的 `codex`/`grok`/`muse`/`claude`）；`claude` adapter 也兼容 `SMART_GIT_CLAUDE_BIN` 环境变量。`custom` adapter 用 `cliOptions: { "command": "/path/to/bin", "args": ["..."] }` 直接 spawn，prompt 写 stdin（`custom` 也仅在规范化 `model` 非空时追加 `--model`）。
+- **安全推荐参数**：codex 保持 `sandbox: "read-only"`；grok 保持 `maxTurns: 1`；muse 显式设置 `maxModelSteps` 上限。子进程自动带 `GIT_TERMINAL_PROMPT=0` 与 `PAGER=cat` 等环境变量，避免打开 pager 或卡在交互式凭证输入。
+- **`jsonMode` 不适用 CLI**：输出 JSON 契约由 system prompt 自动附加，CLI 返回文本会统一去代码围栏/思考块并校验非空，再交给现有提交格式解析。
+- **`streamPreview` 支持基础快照**：开启 `ai.streamPreview`（默认 true）时，CLI 会按约 40ms 节流推送累计原始 stdout 快照（grok 此时附加 `--include-partial-messages`），完成后替换为正式提交信息；纯文本 CLI 输出预览更干净，JSON/JSONL 包装的中间态可能显示原始片段。设 `ai.streamPreview: false` 可关闭。
+- **故障排查**：报错信息会带 `命令`、`args` 和 `stderr` 摘要（截断预览 2000 字符，不打印 token）。`ENOENT` 说明命令不在 PATH（装 CLI 或写 `cliOptions.command` 绝对路径）；未登录/额度报错先在终端单独跑通该 CLI 登录；`请求超时` 可调大 `ai.race.timeoutMs` 并检查 CLI 是否卡在交互确认；非 0 退出或参数错误用对应 CLI 的 `--help` 核对本机版本参数名。
 - **`ai.systemPrompt` 是风格层**：它调整语言与详略；内置 Node 解析器会自动在末尾追加固定的 JSON 输出契约（`{ type, subject, body }`），所以自定义 `systemPrompt` 时不用自己写 JSON 格式要求，也不怕破坏解析。若使用自定义 `ai.command` 外部解析器，传给它的就是风格层原文，输出格式由你自己的脚本保证。
 - **`ai.systemPrompt` 提示**：内置提示词默认要求简体中文 `subject` 与 `body`；想英文提交或团队特定风格，改写 `ai.systemPrompt` 即可。
 
@@ -330,7 +393,7 @@ message=$(git agm --raw)
 | --- | --- | --- |
 | `ai.race.enabled` | `true` | 多 provider 并发竞速；设 `false` 按顺序串行尝试 |
 | `ai.race.timeoutMs` | `120000` | 单次 AI 请求超时（毫秒） |
-| `ai.streamPreview` | `true` | `openaiCompat`/`openai` 主路径确认页流式预览 |
+| `ai.streamPreview` | `true` | `openaiCompat`/`openai` HTTP 流式 + `type: cli` 原始快照主路径预览 |
 | `ai.batching.thresholdTokens` | `24000` | 超过该估算 token 数进入分批摘要 |
 | `ai.batching.maxChunkTokens` | `8000` | 分批单块 token 上限 |
 | `ai.batching.chunkConcurrency` | `2` | 分块摘要并发数 |
@@ -411,6 +474,7 @@ pnpm remove -g @wxyy-org/smart-git
 | 运行后立刻退出（exit 1）且屏幕没提示 | 当前目录不在 Git 仓库里（非 Git 目录入口直接 exit 1），先 `cd` 进你的仓库 |
 | `⚠️ 暂存区为空，请先执行 git add` | 先 `git add` 文件或用 `git lna` 勾选暂存 |
 | `AI 链路全部失败` / 调用超时 | 检查 `apiKeyEnv` 对应环境变量有没有在当前 shell `export`、模型名是否正确、本地网关（如 Ollama/vLLM）是否在运行；可在列表里看每个平台的 HTTP 状态或 `ERR` 与原始错误 |
+| 本地 `cli` provider 报 `ENOENT`、未登录、超时或退出码非 0 | `ENOENT`：命令不在 PATH，安装对应 CLI 或写 `cliOptions.command` 绝对路径；未登录/配额：先在终端单独登录该 CLI（本地登录态，无需 `apiKeyEnv`）；超时：调大 `ai.race.timeoutMs` 并确认 `sandbox: read-only`、`maxTurns: 1`、`maxModelSteps` 限制生效；参数错误按报错中的 `args`/`stderr` 与 CLI `--help` 核对 |
 | `git agm --raw` 结果里混了别的文字 | 不要用 `message=$(git agm --raw 2>&1)` 把 stderr 合并进来；只取 stdout，stderr 留给终端看 |
 | `git agm-init` 提示「已存在 .smart-commit.jsonc，跳过生成」 | 这是防覆盖保护，你的配置不会被改掉；想换模板可手动改名备份后重新运行 |
 | 提交被 hooks 拦下 | 工具默认执行正常 `git commit`（不加 `--no-verify`），hooks 报错会直接透出；请按 hook 提示修复后重试 |
