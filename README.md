@@ -344,24 +344,25 @@ message=$(git agm --raw)
         "cliOptions": { "sandbox": "read-only" }
       },
       {
-        // grok：grok -p <prompt> --output-format json --no-alt-screen --no-memory --max-turns 1
+        // grok：grok -p <prompt> --output-format json --no-alt-screen --no-memory（默认不传 --max-turns，CLI 自适应；home 配置已默认启用）
         "id": "grok",
         "desc": "Grok Build",
         "type": "cli",
         "adapter": "grok",
         "model": "",
         "enabled": true,
-        "cliOptions": { "maxTurns": 1 }
+        "cliOptions": {}
       },
       {
         // muse：muse exec --json --prompt-file <tmp> [--model ...] [--max-model-steps ...]
+        // 需先 muse login 或设置 META_API_KEY；未登录时保持 enabled: false，登录后改 true 即可启用
         "id": "muse",
         "desc": "Muse Code",
         "type": "cli",
         "adapter": "muse",
         "model": "",
-        "enabled": true,
-        "cliOptions": { "maxModelSteps": 6, "reasoningEffort": "medium" }
+        "enabled": false,
+        "cliOptions": { "reasoningEffort": "medium" }
       },
       {
         // claude：claude -p <prompt> --print（也可用旧 type: 'claudeCli'）
@@ -380,7 +381,8 @@ message=$(git agm --raw)
 
 - **`id`、`desc`、`model` 的含义**：`id` 是 provider 标识（可写 `'Codex CLI'`，带空格也原样透传），`desc`（Description）是链路状态与 footer 显示名（如 `Codex CLI`，优先于 `id` 展示，为空才回退 `id`）。`model` 留空 `""`、`"default"` 或 `"auto"`（大小写不敏感）都表示使用 CLI 默认模型——不会给 CLI 传 `--model default`，footer 统一显示 `[由 Codex CLI 生成 · 模型：Default · 耗时：X.XXs]`；填 `"gpt-5-codex"` 等具体模型 id 才传 `--model <model>` 并显示该模型名。
 - **二进制路径覆盖**：`cliOptions.command` 可指定 CLI 可执行文件绝对路径（默认 PATH 里的 `codex`/`grok`/`muse`/`claude`）；`claude` adapter 也兼容 `SMART_GIT_CLAUDE_BIN` 环境变量。`custom` adapter 用 `cliOptions: { "command": "/path/to/bin", "args": ["..."] }` 直接 spawn，prompt 写 stdin（`custom` 也仅在规范化 `model` 非空时追加 `--model`）。
-- **安全推荐参数**：codex 保持 `sandbox: "read-only"`；grok 保持 `maxTurns: 1`；muse 显式设置 `maxModelSteps` 上限。子进程自动带 `GIT_TERMINAL_PROMPT=0` 与 `PAGER=cat` 等环境变量，避免打开 pager 或卡在交互式凭证输入。
+- **Muse 输出解析与登录前提**：muse 适配器按 MSP JSON-RPC JSONL 结构解析——正文取 `params.text`（`model/completed`）或 `params.item.text`（`item/completed`），排除 user/reasoning/thinking 项，取不到回退原始 stdout；usage 由 `normalizeMuseUsage` 归一 `model/completed` 的 `usage`（`inputTokens`/`outputTokens`）与 `session/tokenUsage` 的 `TokenUsage`（`cachedTokens` 缺省回退 `cacheReadTokens`、`cacheWriteTokens`、`reasoningTokens`）并经 `normalizeOpenAIUsage` 上报一次。`cliOptions.provider`/`cliOptions.baseUrl` 分别透传 `--provider`/`--base-url`（不传则用 CLI 默认 `meta`）。Muse 必须完成 `muse login` 或配置 `META_API_KEY` 才能真用，未登录（报 `missing meta credentials`）时务必设 `enabled: false`；当前 `~/.smart-git/.smart-commit.jsonc` 中 grok 已启用（`id: grok`, `desc: Grok Build`），muse 已预置但默认 `enabled: false`。
+- **安全推荐参数**：codex 保持 `sandbox: "read-only"`；grok `maxTurns` **默认不限制轮次（不传 `--max-turns`），让 CLI 自适应**，如需限制可在 `cliOptions.maxTurns` 显式设置（`maxTurns: 1` 会在生成带 diff 的场景触发 `max turns reached`，不建议用于生成场景）；muse 显式设置 `maxModelSteps` 上限。子进程自动带 `GIT_TERMINAL_PROMPT=0` 与 `PAGER=cat` 等环境变量，避免打开 pager 或卡在交互式凭证输入。
 - **`jsonMode` 不适用 CLI**：输出 JSON 契约由 system prompt 自动附加，CLI 返回文本会统一去代码围栏/思考块并校验非空，再交给现有提交格式解析。
 - **`streamPreview` 支持基础快照**：开启 `ai.streamPreview`（默认 true）时，CLI 会按约 40ms 节流推送累计原始 stdout 快照（grok 此时附加 `--include-partial-messages`），完成后替换为正式提交信息；纯文本 CLI 输出预览更干净，JSON/JSONL 包装的中间态可能显示原始片段。设 `ai.streamPreview: false` 可关闭。
 - **故障排查**：报错信息会带 `命令`、`args` 和 `stderr` 摘要（截断预览 2000 字符，不打印 token）。`ENOENT` 说明命令不在 PATH（装 CLI 或写 `cliOptions.command` 绝对路径）；未登录/额度报错先在终端单独跑通该 CLI 登录；`请求超时` 可调大 `ai.race.timeoutMs` 并检查 CLI 是否卡在交互确认；非 0 退出或参数错误用对应 CLI 的 `--help` 核对本机版本参数名。
@@ -474,7 +476,7 @@ pnpm remove -g @wxyy-org/smart-git
 | 运行后立刻退出（exit 1）且屏幕没提示 | 当前目录不在 Git 仓库里（非 Git 目录入口直接 exit 1），先 `cd` 进你的仓库 |
 | `⚠️ 暂存区为空，请先执行 git add` | 先 `git add` 文件或用 `git lna` 勾选暂存 |
 | `AI 链路全部失败` / 调用超时 | 检查 `apiKeyEnv` 对应环境变量有没有在当前 shell `export`、模型名是否正确、本地网关（如 Ollama/vLLM）是否在运行；可在列表里看每个平台的 HTTP 状态或 `ERR` 与原始错误 |
-| 本地 `cli` provider 报 `ENOENT`、未登录、超时或退出码非 0 | `ENOENT`：命令不在 PATH，安装对应 CLI 或写 `cliOptions.command` 绝对路径；未登录/配额：先在终端单独登录该 CLI（本地登录态，无需 `apiKeyEnv`）；超时：调大 `ai.race.timeoutMs` 并确认 `sandbox: read-only`、`maxTurns: 1`、`maxModelSteps` 限制生效；参数错误按报错中的 `args`/`stderr` 与 CLI `--help` 核对 |
+| 本地 `cli` provider 报 `ENOENT`、未登录、超时或退出码非 0 | `ENOENT`：命令不在 PATH，安装对应 CLI 或写 `cliOptions.command` 绝对路径；未登录/配额：先在终端单独登录该 CLI（本地登录态，无需 `apiKeyEnv`）；超时或 `max turns reached`：grok 默认不传 `--max-turns`（CLI 自适应，勿配置 `maxTurns: 1`；若显式设了轮次上限可删掉该项），超时再调大 `ai.race.timeoutMs` 并确认 `sandbox: read-only` 与 `maxModelSteps` 配置合理；参数错误按报错中的 `args`/`stderr` 与 CLI `--help` 核对 |
 | `git agm --raw` 结果里混了别的文字 | 不要用 `message=$(git agm --raw 2>&1)` 把 stderr 合并进来；只取 stdout，stderr 留给终端看 |
 | `git agm-init` 提示「已存在 .smart-commit.jsonc，跳过生成」 | 这是防覆盖保护，你的配置不会被改掉；想换模板可手动改名备份后重新运行 |
 | 提交被 hooks 拦下 | 工具默认执行正常 `git commit`（不加 `--no-verify`），hooks 报错会直接透出；请按 hook 提示修复后重试 |
